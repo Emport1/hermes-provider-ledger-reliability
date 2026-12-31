@@ -17,6 +17,6 @@ python /path/to/this/repo/test_contention.py "$PWD/binding.py"
 
 The regression test uses disposable SQLite databases and a real writer lock. It verifies that a known replay completes while another connection owns the writer lock, unindexed history is still recorded, foreign history is refused, and a corrupt ledger fails closed. Nothing is sent to a model or external service.
 
-`patches/continue-neutral-prompt.patch` is separate. It targets the matching custom `/continue` plugin, not Hermes core. A newly selected account receives a generic request for a user-supplied brief, never the old session ID or transcript. Install only if your plugin has the matching handoff code (`git apply --check` before applying).
+`patches/continue-neutral-prompt.patch` targets the matching custom `/continue` plugin, not Hermes core. Its continuation key and title are scoped to the source revision and handoff mode, so title resolution cannot return a legacy failed destination. It sends a generic kickoff or an explicitly supplied short brief; it does not attach the old transcript or session ID. Install only if your plugin has the matching handoff code (`git apply --check` before applying).
 
 Only the patch and synthetic test are published here. The private router, provider paths, account settings, and databases are not included. Back up your plugin before applying; use your installation's supported provider reload and verify a fresh and resumed chat on the same account.

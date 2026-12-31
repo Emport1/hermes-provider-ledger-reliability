@@ -1,19 +1,73 @@
 --- a/__init__.py
 +++ b/__init__.py
-@@ -20,2 +20,4 @@
+@@ -20,2 +20,8 @@
  HARD_LIMIT = re.compile(r'\busage_limit_reached\b|\bthe usage limit has been reached\b|\bquota_exhausted\b', re.I)
 +HANDOFF_PROMPT = ('This is a fresh chat. Ask me for a short, neutral brief describing the task, '
 +                  'current status, and next step. Do not search for previous chats or use tools.')
++FORBIDDEN_BRIEF = re.compile(
++    r'@session:|\blocal-[0-9a-f]{32,}\b|\b\d{8}_\d{6}_[0-9a-f]{6,}\b|'
++    r'-----BEGIN |\bBearer\s+\S+|\b(?:api[_ -]?key|password|secret|token)\s*[:=]', re.I,
++)
  log = logging.getLogger(__name__)
-@@ -101,7 +103,9 @@
+@@ -58,2 +64,3 @@
+         eligible = [ident for ident,r in rows.items() if ident in allowed and verified(r)
++                    and (not exhausted or ident != provider)
+                     and model in r['models'] and 'score' in r and min(r['short'],r['week']) > 5]
+@@ -77,3 +84,6 @@
+ 
+-async def handoff(client, sid, *, verify_quota=None):
++async def handoff(client, sid, *, brief='', verify_quota=None):
++    brief = brief.strip()
++    if len(brief) > 2400 or FORBIDDEN_BRIEF.search(brief):
++        return 'No chat started. The continuation brief must not include chat references or credentials.'
+     source = await client.rpc('session.resume', session_id=sid, omit_messages=True, _timeout=5)
+@@ -92,5 +102,12 @@
+     # share the same gateway create/admission identities, including across process restarts.
+-    key = uuid5(NAMESPACE_URL, f'hermes-private-continue:{sid}:{source.get("revision")}:{model}').hex
++    # v2 must never return a failed destination created by the old raw-ID kickoff.
++    # One separate deterministic destination for an explicit brief, with stable
++    # creation/submission IDs even after a lost acknowledgement.
++    kind = 'brief' if brief else 'prompt'
++    key = uuid5(NAMESPACE_URL, f'hermes-private-continue:v2:{kind}:{sid}:{source.get("revision")}:{model}').hex
++    # Titled creates resolve an existing title before checking request_id. The
++    # title must also be scoped to this exact generation, not just the source.
++    title = 'Continued work · ' + key[:16]
+     dest = await client.rpc('session.create', provider=PROVIDER, model=model, source='gui',
+-                            title='Continued work · '+sid[-12:], request_id=key, _timeout=7)
++                            title=title, request_id=key, _timeout=7)
+     target = dest.get('stored_session_id')
+@@ -101,7 +118,13 @@
      if dest.get('message_count') == 0:
 +        # Never send the old session ID or transcript to a newly selected account.
          receipt = await client.rpc('prompt.submit', session_id=dest['session_id'],
 -                                   input_id=key, text=f'Continue work from {sid}', attachments=None, _timeout=7)
-+                                   input_id=key, text=HANDOFF_PROMPT, attachments=None, _timeout=7)
++                                   input_id=key, text=brief or HANDOFF_PROMPT, attachments=None, _timeout=7)
          if not receipt.get('admission_id'):
              return f'Check {link} in Recent chats before retrying; the start was not confirmed.'
 -    return f'Continuation chat: {link}\nIf the link isn’t tappable, open **Continued work · {sid[-12:]}** in Recent chats.'
-+    return (f'Continuation chat: {link}\nShare a short brief in the new chat; the old conversation was not copied. '
-+            f'If the link isn’t tappable, open **Continued work · {sid[-12:]}** in Recent chats.')
++    else:
++        return f'Continuation chat: {link}\nThis continuation already exists; nothing was sent again.'
++    next_step = ('The continuation brief was submitted; the old conversation was not copied.' if brief else
++                 'Share a short brief in the new chat; the old conversation was not copied.')
++    return (f'Continuation chat: {link}\n{next_step} '
++            f'If the link isn’t tappable, open **{title}** in Recent chats.')
  
+@@ -111,4 +134,11 @@
+     subject = getattr(source, 'user_id', None)
+-    if args.strip() or platform != 'local' or not ID.fullmatch(session_id) or getattr(source, 'chat_id', None) != session_id or not subject or Path(get_hermes_home()).resolve() != HOME:
+-        return 'Type /continue without arguments inside the original chat on your default Hermes profile.'
++    if platform != 'local' or not ID.fullmatch(session_id) or getattr(source, 'chat_id', None) != session_id or not subject or Path(get_hermes_home()).resolve() != HOME:
++        return 'Type /continue inside the original chat on your default Hermes profile.'
++    brief = ''
++    if args.strip():
++        if not args.startswith('--brief '):
++            return 'Type /continue without arguments, or use /continue --brief followed by a short continuation brief.'
++        brief = args.removeprefix('--brief ').strip()
++        if not brief:
++            return 'No chat started. The continuation brief was empty.'
+     from hermes_cli.gateway_client import connect_gateway
+@@ -124,3 +154,3 @@
+             async with connect_gateway(endpoint=live.endpoint, subject=peer_subject) as client:
+-                return await handoff(client, session_id)
++                return await handoff(client, session_id, brief=brief)
+     except (ValueError, KeyError, OSError, TimeoutError, RuntimeError, ArithmeticError, sqlite3.Error, subprocess.SubprocessError):
