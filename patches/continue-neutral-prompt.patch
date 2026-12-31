@@ -1,0 +1,19 @@
+--- a/__init__.py
++++ b/__init__.py
+@@ -20,2 +20,4 @@
+ HARD_LIMIT = re.compile(r'\busage_limit_reached\b|\bthe usage limit has been reached\b|\bquota_exhausted\b', re.I)
++HANDOFF_PROMPT = ('This is a fresh chat. Ask me for a short, neutral brief describing the task, '
++                  'current status, and next step. Do not search for previous chats or use tools.')
+ log = logging.getLogger(__name__)
+@@ -101,7 +103,9 @@
+     if dest.get('message_count') == 0:
++        # Never send the old session ID or transcript to a newly selected account.
+         receipt = await client.rpc('prompt.submit', session_id=dest['session_id'],
+-                                   input_id=key, text=f'Continue work from {sid}', attachments=None, _timeout=7)
++                                   input_id=key, text=HANDOFF_PROMPT, attachments=None, _timeout=7)
+         if not receipt.get('admission_id'):
+             return f'Check {link} in Recent chats before retrying; the start was not confirmed.'
+-    return f'Continuation chat: {link}\nIf the link isn’t tappable, open **Continued work · {sid[-12:]}** in Recent chats.'
++    return (f'Continuation chat: {link}\nShare a short brief in the new chat; the old conversation was not copied. '
++            f'If the link isn’t tappable, open **Continued work · {sid[-12:]}** in Recent chats.')
+ 
