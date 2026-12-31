@@ -15,3 +15,4 @@ jobs:
             git apply --numstat "patches/$variant.patch" | awk '$1 > 0 && $2 > 0 && $3 == "binding.py" {n++} END {exit n != 1}'
           done
           git apply --numstat patches/continue-neutral-prompt.patch | awk '$1 > 0 && $2 > 0 && $3 == "__init__.py" {n++} END {exit n != 1}'
+          git apply --numstat patches/keep-local-chat-references-local.patch | awk '$1 > 0 && $2 > 0 && $3 == "__init__.py" {n++} END {exit n != 1}'

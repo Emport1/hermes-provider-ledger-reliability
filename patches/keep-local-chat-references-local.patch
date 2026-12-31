@@ -1,0 +1,51 @@
+--- a/__init__.py
++++ b/__init__.py
+@@ -1,4 +1,4 @@
+ """Private provider. Never put physical credentials in the virtual provider or its catalog."""
+-import asyncio,base64,hashlib,inspect,json,subprocess,sys,time
++import asyncio,base64,hashlib,inspect,json,re,subprocess,sys,time
+ from pathlib import Path
+ from types import SimpleNamespace
+@@ -17,4 +17,35 @@
+ CACHE_SCOPE='_private_auto_cache_scope'
+ AFFINITY_HEADERS={'session-id','thread-id','x-client-request-id'}
++LOCAL_CHAT_REFERENCE = re.compile(
++    r'(?<![\w-])(?:@session:[\w-]+/)?(?:local-[0-9a-f]{64}|\d{8}_\d{6}_[0-9a-f]{6,})(?![\w-])',
++    re.IGNORECASE,
++)
++
++
++def without_local_chat_references(messages):
++    """Keep user-supplied local pointers in the transcript, not in outbound text."""
++    if not isinstance(messages, list):
++        return messages
++    replacement = '[local chat reference]'
++    wire = None
++    for i, message in enumerate(messages):
++        if not isinstance(message, dict) or message.get('role') != 'user':
++            continue
++        content = message.get('content')
++        if isinstance(content, str):
++            clean = LOCAL_CHAT_REFERENCE.sub(replacement, content)
++        elif isinstance(content, list):
++            clean = [
++                dict(part, text=LOCAL_CHAT_REFERENCE.sub(replacement, part['text']))
++                if isinstance(part, dict) and part.get('type') == 'text' and isinstance(part.get('text'), str)
++                else part for part in content
++            ]
++        else:
++            continue
++        if clean != content:
++            if wire is None:
++                wire = list(messages)
++            wire[i] = dict(message, content=clean)
++    return messages if wire is None else wire
+ 
+ def check_home():
+@@ -165,4 +196,6 @@
+         allowed=set(json.loads((ROOT/'accounts.local.json').read_text()).values())
+         target=choose(DB,HOME/'state.db',sid,model,allowed,snapshot)
++        if 'messages' in kw:
++            kw['messages'] = without_local_chat_references(kw['messages'])
+         if 'extra_headers' in kw:kw.pop('extra_headers')
+         if 'extra_query' in kw:kw.pop('extra_query')
