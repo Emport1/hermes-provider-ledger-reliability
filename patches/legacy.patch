@@ -1,0 +1,60 @@
+--- a/binding.py
++++ b/binding.py
+@@ -27,6 +27,7 @@
+ 
+ import hashlib
+ import json
++import logging
+ import os
+ import secrets
+ import sqlite3
+@@ -35,6 +36,7 @@
+ from typing import Any, Iterable
+ 
+ GUARD_TAG = "[claude-endpoint-guard]"
++logger = logging.getLogger(__name__)
+ CHATGPT_IDENTITY_PREFIX = "chatgpt:"
+ # The account-bound ledger uses these values for output independently produced by
+ # multiple accounts. They are ambiguity markers, never account identities.
+@@ -200,13 +202,13 @@
+         )
+         self._company_schema = "company" in {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+         if self._salt is None:
+-            conn.execute("BEGIN IMMEDIATE")
++            # Opening a fresh client for a populated ledger is a read, not a write.
+             row = conn.execute("SELECT v FROM meta WHERE k='salt'").fetchone()
+             if row is None:
+-                salt = secrets.token_hex(32)
+-                conn.execute("INSERT INTO meta(k, v) VALUES('salt', ?)", (salt,))
+-                row = (salt,)
+-            conn.execute("COMMIT")
++                conn.execute("BEGIN IMMEDIATE")
++                conn.execute("INSERT OR IGNORE INTO meta(k, v) VALUES('salt', ?)", (secrets.token_hex(32),))
++                row = conn.execute("SELECT v FROM meta WHERE k='salt'").fetchone()
++                conn.execute("COMMIT")
+             self._salt = bytes.fromhex(row[0])
+         return conn
+ 
+@@ -292,6 +294,11 @@
+                                messages=list(messages or []), foreign_history=foreign_history)
+         except BindingRefused:
+             raise
++        except sqlite3.Error as exc:
++            # Preserve a safe diagnostic; SQLite messages can contain local data.
++            logger.warning("Binding ledger admission failed: %s", getattr(exc, "sqlite_errorname", type(exc).__name__))
++            raise BindingRefused(f"session binding check failed ({type(exc).__name__}); nothing was sent",
++                                 code="ledger_error") from exc
+         except Exception as exc:  # sqlite/IO/anything: fail closed
+             raise BindingRefused(f"session binding check failed ({type(exc).__name__}); nothing was sent",
+                                  code="ledger_error") from exc
+@@ -373,7 +380,9 @@
+                                          code="ledger_commit")
+                 if r[0] != endpoint:  # lost a race against another endpoint's first request
+                     raise _refuse_other(r[0], endpoint, "session")
+-            self._record_idents(conn, endpoint, idents, hashes)
++            missing = [(ident, h) for ident, h in zip(idents, hashes) if h not in known]
++            if missing:
++                self._record_idents(conn, endpoint, *zip(*missing))
+             return how
+         finally:
+             conn.close()

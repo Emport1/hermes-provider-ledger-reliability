@@ -1,0 +1,16 @@
+name: Verify patch packaging
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check patch and Python syntax
+        run: |
+          set -eu
+          python3 -m py_compile test_contention.py
+          for variant in legacy multi-company; do
+            git apply --numstat "patches/$variant.patch" | awk '$1 > 0 && $2 > 0 && $3 == "binding.py" {n++} END {exit n != 1}'
+          done

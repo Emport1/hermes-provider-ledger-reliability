@@ -1,0 +1,62 @@
+--- a/binding.py
++++ b/binding.py
+@@ -49,6 +49,7 @@
+ 
+ import hashlib
+ import json
++import logging
+ import os
+ import secrets
+ import sqlite3
+@@ -57,6 +58,7 @@
+ from typing import Any, Iterable
+ 
+ GUARD_TAG = "[claude-endpoint-guard]"
++logger = logging.getLogger(__name__)
+ CHATGPT_IDENTITY_PREFIX = "chatgpt:"
+ # Hermes core agent.turn_failure_copy: fixed transcript boundaries, not replies.
+ # Provider requests strip display_kind. Never match prefixes or trust role metadata alone.
+@@ -226,14 +228,14 @@
+         )
+         self._migrate(conn)
+         if self._salt is None:
+-            conn.execute("BEGIN IMMEDIATE")
++            # Opening a fresh client for a populated ledger is a read, not a write.
+             row = conn.execute("SELECT v FROM meta WHERE k='salt'").fetchone()
+             if row is None:
+-                salt = secrets.token_hex(32)
+-                conn.execute("INSERT INTO meta(k, v) VALUES('salt', ?)", (salt,))
+-                row = (salt,)
+-            conn.execute("INSERT OR IGNORE INTO meta(k, v) VALUES('schema', '2')")
+-            conn.execute("COMMIT")
++                conn.execute("BEGIN IMMEDIATE")
++                conn.execute("INSERT OR IGNORE INTO meta(k, v) VALUES('salt', ?)", (secrets.token_hex(32),))
++                conn.execute("INSERT OR IGNORE INTO meta(k, v) VALUES('schema', '2')")
++                row = conn.execute("SELECT v FROM meta WHERE k='salt'").fetchone()
++                conn.execute("COMMIT")
+             self._salt = bytes.fromhex(row[0])
+         return conn
+ 
+@@ -415,6 +417,11 @@
+                                messages=list(messages or []), foreign_history=foreign_history)
+         except BindingRefused:
+             raise
++        except sqlite3.Error as exc:
++            # Preserve a safe diagnostic; SQLite messages can contain local data.
++            logger.warning("Binding ledger admission failed: %s", getattr(exc, "sqlite_errorname", type(exc).__name__))
++            raise BindingRefused(f"session binding check failed ({type(exc).__name__}); nothing was sent",
++                                 code="ledger_error") from exc
+         except Exception as exc:  # sqlite/IO/anything: fail closed
+             raise BindingRefused(f"session binding check failed ({type(exc).__name__}); nothing was sent",
+                                  code="ledger_error") from exc
+@@ -559,7 +566,9 @@
+                 # In a chat that also used the other company, replayed replies the ledger never saw
+                 # (e.g. an openai-codex fallback reply) cannot be attributed: leave them unknown. The
+                 # same holds for a chat adopted with unknown replies (a copy/import of any chat).
+-                self._record_idents(conn, endpoint, idents, hashes)
++                missing = [(ident, h) for ident, h in zip(idents, hashes) if h not in recorded]
++                if missing:
++                    self._record_idents(conn, endpoint, *zip(*missing))
+             return how
+         finally:
+             conn.close()
